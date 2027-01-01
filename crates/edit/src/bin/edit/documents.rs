@@ -132,6 +132,11 @@ impl DocumentManager {
         self.list.len()
     }
 
+    // Fork: reopen files. All documents, oldest first. The last one is the active one.
+    pub fn iter(&self) -> impl Iterator<Item = &Document> {
+        self.list.iter()
+    }
+
     #[inline]
     pub fn active(&self) -> Option<&Document> {
         self.list.last()
@@ -289,6 +294,8 @@ impl DocumentManager {
             tb.set_insert_final_newline(!cfg!(windows)); // As mandated by POSIX.
             tb.set_margin_enabled(true);
             tb.set_line_highlight_enabled(true);
+            tb.set_spellcheck_enabled(true); // Fork: spellcheck
+            tb.set_word_wrap(crate::view_state::word_wrap()); // Fork: remember View choices
         }
         Ok(buffer)
     }

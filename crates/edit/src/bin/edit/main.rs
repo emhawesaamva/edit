@@ -6,10 +6,13 @@ mod documents;
 mod draw_editor;
 mod draw_filepicker;
 mod draw_menubar;
+mod draw_spellcheck; // Fork: spellcheck
 mod draw_statusbar;
 mod localization;
+mod session; // Fork: reopen files
 mod settings;
 mod state;
+mod view_state; // Fork: remember View choices
 
 use std::path::Path;
 use std::time::Duration;
@@ -75,9 +78,22 @@ fn run() -> apperr::Result<()> {
     if let Err(err) = Settings::reload() {
         state.add_error(err);
     }
+    view_state::load(&Settings::borrow().path); // Fork: remember View choices
+    session::load(&Settings::borrow().path); // Fork: reopen files
 
     if handle_args(&mut state)? {
         return Ok(());
+    }
+
+    // Fork: spellcheck. Starts loading the dictionary in the background, if enabled.
+    // It's done after `handle_args`, so that `--help` and `--version` don't pay for it.
+    {
+        let settings = Settings::borrow();
+        let curly =
+            settings.spellcheck_curly.unwrap_or_else(edit::spellcheck::terminal_draws_curly);
+        // settings.json wins over the View menu's last choice.
+        let enabled = settings.spellcheck_enabled.or_else(view_state::spell_check).unwrap_or(true);
+        edit::spellcheck::configure(enabled, curly);
     }
 
     handle_stdin(&mut state)?;
@@ -128,6 +144,7 @@ fn run() -> apperr::Result<()> {
         {
             let scratch = scratch_arena(None);
             let read_timeout = vt_parser.read_timeout().min(tui.read_timeout());
+            let read_timeout = read_timeout.min(edit::spellcheck::poll_timeout()); // Fork: spellcheck
             let Some((resize, input)) = sys::read_stdin(&scratch, read_timeout) else {
                 break;
             };
@@ -173,6 +190,8 @@ fn run() -> apperr::Result<()> {
                 passes += 1;
             }
         }
+
+        session::update(&state.documents, state.wants_exit); // Fork: reopen files
 
         if state.exit {
             break;
@@ -235,6 +254,7 @@ fn run() -> apperr::Result<()> {
         }
     }
 
+    session::update(&state.documents, true); // Fork: reopen files
     Ok(())
 }
 
@@ -316,8 +336,8 @@ fn handle_stdin(state: &mut State) -> apperr::Result<()> {
         let mut tb = doc.buffer.borrow_mut();
         tb.read_file(&mut file, None)?;
         tb.mark_as_dirty();
-    } else if state.documents.len() == 0 {
-        // No files were passed, and stdin is not redirected.
+    } else if state.documents.len() == 0 && !session::restore(&mut state.documents) {
+        // No files were passed (and none reopened; Fork: reopen files), and stdin is not redirected.
         state.documents.add_untitled()?;
     }
     Ok(())
@@ -419,6 +439,7 @@ fn draw(tui: &mut Tui, input: Option<input::Input>, state: &mut State) {
 }
 
 fn draw_handle_wants_exit(_ctx: &mut Context, state: &mut State) {
+    session::update(&state.documents, true); // Fork: reopen files, before any document is closed
     while let Some(doc) = state.documents.active() {
         if doc.buffer.borrow().is_dirty() {
             state.wants_close = true;

@@ -22,6 +22,7 @@
 
 mod gap_buffer;
 mod navigation;
+mod spelling; // Fork: spellcheck
 
 use std::borrow::Cow;
 use std::cell::UnsafeCell;
@@ -33,6 +34,7 @@ use std::rc::Rc;
 use std::str;
 
 pub use gap_buffer::GapBuffer;
+pub use spelling::{SpellAt, SpellWord}; // Fork: spellcheck
 
 use crate::arena::{Arena, arena_write_fmt, scratch_arena};
 use crate::cell::SemiRefCell;
@@ -310,6 +312,9 @@ pub struct TextBuffer {
     overtype: bool,
 
     wants_cursor_visibility: bool,
+
+    // Fork: spellcheck
+    spell: spelling::SpellState,
 }
 
 impl TextBuffer {
@@ -361,6 +366,8 @@ impl TextBuffer {
             overtype: false,
 
             wants_cursor_visibility: false,
+
+            spell: Default::default(), // Fork: spellcheck
         })
     }
 
@@ -702,6 +709,7 @@ impl TextBuffer {
         self.mark_as_clean();
         self.reflow();
         self.highlighter_cache.invalidate_from(0);
+        self.spell.invalidate_from(0); // Fork: spellcheck
     }
 
     /// Copies the contents of the buffer into a string.
@@ -1255,6 +1263,11 @@ impl TextBuffer {
 
         self.edit_begin_grouping();
         while let Some(range) = self.find_select_next(&mut search, offset, false) {
+            // Fork: microsoft/edit#994, Replace All loops when the last match ends at EOF
+            if range.start < offset {
+                self.cursor_move_to_offset(offset);
+                break;
+            }
             let replacement =
                 self.find_fill_replacement(&mut search, replacement, &parsed_replacements);
 
@@ -1264,7 +1277,12 @@ impl TextBuffer {
 
             // The `active_edit_off` points to the end of the last edit made by `write_raw()`.
             // This differs from the self.cursor.offset, if `write_raw()` did an `insert_final_newline`.
-            offset = self.active_edit_off;
+            // Fork: microsoft/edit#994, an empty match replaced with nothing isn't an edit.
+            offset = if range.is_empty() && replacement.is_empty() {
+                range.start
+            } else {
+                self.active_edit_off
+            };
 
             // Avoid infinite loops when hitting zero-length matches
             // by advancing past the zero-length match location.
@@ -2068,6 +2086,14 @@ impl TextBuffer {
         let logical_y_beg = self.cursor_for_rendering.unwrap().logical_pos.y;
         let logical_y_end = cursor.logical_pos.y + 1;
         self.render_apply_highlights(origin, destination, logical_y_beg..logical_y_end, fb);
+        // Fork: spellcheck
+        self.render_apply_spellcheck(
+            origin,
+            destination,
+            logical_y_beg..logical_y_end,
+            focused,
+            fb,
+        );
 
         // Colorize the margin that we wrote above.
         if self.margin_width > 0 {
@@ -3016,6 +3042,7 @@ impl TextBuffer {
             };
             debug_assert!(!entry.deleted.is_empty() || !entry.added.is_empty());
             self.highlighter_cache.invalidate_from(entry.logical_y);
+            self.spell.invalidate_from(entry.logical_y); // Fork: spellcheck
         }
 
         self.edit_layout_finish();
@@ -3269,6 +3296,7 @@ impl TextBuffer {
         }
 
         self.highlighter_cache.invalidate_from(damage_start);
+        self.spell.invalidate_from(damage_start); // Fork: spellcheck
         self.recalc_after_content_changed();
     }
 

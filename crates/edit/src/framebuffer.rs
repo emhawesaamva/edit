@@ -16,6 +16,9 @@ use crate::oklab::StraightRgba;
 use crate::simd::memset;
 use crate::unicode::{MeasurementConfig, SanitizedControlChars, sanitize_control_chars};
 
+#[cfg(test)]
+mod spellcheck_tests; // Fork: spellcheck
+
 // Same constants as used in the PCG family of RNGs.
 #[cfg(target_pointer_width = "32")]
 const HASH_MULTIPLIER: usize = 747796405; // https://doi.org/10.1090/S0025-5718-99-00996-5, Table 5
@@ -572,12 +575,11 @@ impl Framebuffer {
                             result.push_str(arena, "\x1b[23m");
                         }
                     }
-                    if diff.is(Attributes::Underlined) {
-                        if attr.is(Attributes::Underlined) {
-                            result.push_str(arena, "\x1b[4m");
-                        } else {
-                            result.push_str(arena, "\x1b[24m");
-                        }
+                    // Fork: spellcheck. Underlined and Undercurl form one 3-state underline.
+                    let underline = UnderlineStyle::of(attr);
+                    let last_underline = UnderlineStyle::of(last_attr);
+                    if last_underline != underline {
+                        self.format_underline(arena, &mut result, last_underline, underline);
                     }
                     if diff.is(Attributes::Strikethrough) {
                         if attr.is(Attributes::Strikethrough) {
@@ -659,6 +661,34 @@ impl Framebuffer {
         let g = color.green();
         let b = color.blue();
         arena_write_fmt!(arena, dst, "\x1b[{typ}8;2;{r};{g};{b}m");
+    }
+
+    // Fork: spellcheck. Emits the change from the `prev` to the `next` underline state.
+    // Only the colon forms are used, because terminals without support for the semicolon
+    // forms misread their parameters as other SGR codes (`4;3` is underline + italic).
+    fn format_underline<'a>(
+        &self,
+        arena: &'a Arena,
+        dst: &mut BString<'a>,
+        prev: UnderlineStyle,
+        next: UnderlineStyle,
+    ) {
+        if prev == UnderlineStyle::Curly {
+            // Reset the underline color.
+            dst.push_str(arena, "\x1b[59m");
+        }
+
+        match next {
+            UnderlineStyle::None => dst.push_str(arena, "\x1b[24m"),
+            UnderlineStyle::Single => dst.push_str(arena, "\x1b[4m"),
+            UnderlineStyle::Curly => {
+                let color = self.indexed(IndexedColor::BrightRed);
+                let r = color.red();
+                let g = color.green();
+                let b = color.blue();
+                arena_write_fmt!(arena, dst, "\x1b[4:3m\x1b[58:2::{r}:{g}:{b}m");
+            }
+        }
     }
 }
 
@@ -907,10 +937,33 @@ impl Attributes {
     pub const Italic: Self = Self(2);
     pub const Underlined: Self = Self(4);
     pub const Strikethrough: Self = Self(8);
-    pub const All: Self = Self(16 - 1);
+    // Fork: spellcheck. Curly underline (SGR 4:3) with a colored underline (SGR 58).
+    // Takes precedence over `Underlined` if both are set.
+    pub const Undercurl: Self = Self(16);
+    pub const All: Self = Self(32 - 1);
 
     pub const fn is(self, attr: Self) -> bool {
         (self.0 & attr.0) == attr.0
+    }
+}
+
+// Fork: spellcheck. The underline state that `Underlined` and `Undercurl` encode together.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UnderlineStyle {
+    None,
+    Single,
+    Curly,
+}
+
+impl UnderlineStyle {
+    const fn of(attr: Attributes) -> Self {
+        if attr.is(Attributes::Undercurl) {
+            Self::Curly
+        } else if attr.is(Attributes::Underlined) {
+            Self::Single
+        } else {
+            Self::None
+        }
     }
 }
 

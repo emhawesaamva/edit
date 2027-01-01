@@ -160,6 +160,9 @@ use crate::input::{InputKeyMod, kbmod, vk};
 use crate::oklab::StraightRgba;
 use crate::{input, simd, unicode};
 
+#[cfg(test)]
+mod spellcheck_tests; // Fork: spellcheck
+
 const ROOT_ID: u64 = 0x14057B7EF767814F; // Knuth's MMIX constant
 const SHIFT_TAB: InputKey = vk::TAB.with_modifiers(kbmod::SHIFT);
 const KBMOD_FOR_WORD_NAV: InputKeyMod =
@@ -541,6 +544,7 @@ impl Tui {
         let mut input_keyboard = None;
         let mut input_mouse_modifiers = kbmod::NONE;
         let mut input_mouse_click = 0;
+        let mut input_mouse_down = false; // Fork: spellcheck
         let mut input_scroll_delta = Point { x: 0, y: 0 };
         // `input_consumed` should be `true` if we're in the settling phase which is indicated by
         // `self.needs_settling() == true`. However, there's a possibility for it being true from
@@ -647,6 +651,15 @@ impl Tui {
                         target = focused_node.map_or(0, |n| n.borrow().id);
                         Self::build_node_path(focused_node, &mut self.focused_node_path);
                         self.needs_more_settling(); // See `needs_more_settling()`.
+                    } else if next_state == InputMouseState::Right
+                        && focused_node.is_some_and(|n| {
+                            matches!(&n.borrow().content, NodeContent::Textarea(tc) if !tc.single_line)
+                        })
+                    {
+                        // Fork: spellcheck. Right-clicks focus multi-line textareas, so that they reach
+                        // the textarea while e.g. a popup has focus. `target` stays 0: Not a left-click.
+                        Self::build_node_path(focused_node, &mut self.focused_node_path);
+                        self.needs_more_settling();
                     }
 
                     // Double-/Triple-/Etc.-clicks are triggered on mouse-down,
@@ -671,6 +684,7 @@ impl Tui {
                     // Gets reset at the start of this function.
                     self.left_mouse_down_target = target;
                     self.mouse_down_position = next_position;
+                    input_mouse_down = true; // Fork: spellcheck
                 } else if mouse_up {
                     // Transition from some mouse input to no mouse input --> The mouse button was released.
                     next_state = InputMouseState::Release;
@@ -719,6 +733,7 @@ impl Tui {
             input_keyboard,
             input_mouse_modifiers,
             input_mouse_click,
+            input_mouse_down, // Fork: spellcheck
             input_scroll_delta,
             input_consumed,
 
@@ -1384,6 +1399,9 @@ pub struct Context<'a, 'input> {
     input_keyboard: Option<InputKey>,
     input_mouse_modifiers: InputKeyMod,
     input_mouse_click: CoordType,
+    /// Fork: spellcheck. Whether a mouse button was pressed with this input.
+    /// Unlike `Tui::mouse_state`, this doesn't carry over while the button is held.
+    input_mouse_down: bool,
     /// By how much the mouse wheel was scrolled since the last frame.
     input_scroll_delta: Point,
     input_consumed: bool,
@@ -2117,6 +2135,24 @@ impl<'a> Context<'a, '_> {
         self.textarea_internal(classname, TextBufferPayload::Editline(text))
     }
 
+    /// Fork: spellcheck. Scroll offset of the most recently created node, if it is a textarea.
+    /// Needed to position popups relative to the text cursor.
+    pub fn textarea_scroll_offset(&self) -> Option<Point> {
+        match &self.tree.last_node.borrow().content {
+            NodeContent::Textarea(tc) => Some(tc.scroll_offset),
+            _ => None,
+        }
+    }
+
+    /// Fork: spellcheck. Whether the most recently created node is a textarea that was
+    /// right-clicked this frame. The click has already moved the text cursor to the click position.
+    pub fn textarea_right_clicked(&self) -> bool {
+        match &self.tree.last_node.borrow().content {
+            NodeContent::Textarea(tc) => tc.right_clicked,
+            _ => false,
+        }
+    }
+
     /// Creates a text area.
     pub fn textarea(&mut self, classname: &'static str, tb: RcTextBuffer) {
         self.textarea_internal(classname, TextBufferPayload::Textarea(tb));
@@ -2173,6 +2209,7 @@ impl<'a> Context<'a, '_> {
             preferred_column: 0,
             single_line,
             has_focus: self.tui.is_node_focused(node.id),
+            right_clicked: false, // Fork: spellcheck
         });
 
         let content = match node.content {
@@ -2368,6 +2405,14 @@ impl<'a> Context<'a, '_> {
                                     tb.cursor_move_to_visual(pos);
                                 }
                                 tc.preferred_column = tb.cursor_visual_pos().x;
+                                make_cursor_visible = true;
+                            }
+                            // Fork: spellcheck. Unlike `Left`, which is idempotent while held,
+                            // `Right` must only fire on the frame of the press itself.
+                            InputMouseState::Right if !single_line && self.input_mouse_down => {
+                                tb.cursor_move_to_visual(pos);
+                                tc.preferred_column = tb.cursor_visual_pos().x;
+                                tc.right_clicked = true;
                                 make_cursor_visible = true;
                             }
                             _ => return false,
@@ -3784,6 +3829,8 @@ struct TextareaContent<'a> {
 
     single_line: bool,
     has_focus: bool,
+    // Fork: spellcheck. Set for the one frame in which the textarea was right-clicked.
+    right_clicked: bool,
 }
 
 /// NOTE: Must not contain items that require drop().

@@ -74,6 +74,11 @@ fn draw_menu_file(ctx: &mut Context, state: &mut State) {
     {
         state.wants_close = true;
     }
+    // Fork: reopen files
+    let reopen = crate::view_state::reopen_files();
+    if ctx.menubar_menu_checkbox(loc(LocId::FileReopenFiles), 'R', vk::NULL, reopen) {
+        crate::session::set_enabled(&state.documents, !reopen);
+    }
     if ctx.menubar_menu_button(loc(LocId::FileExit), 'X', kbmod::CTRL | vk::Q) {
         state.wants_exit = true;
     }
@@ -118,6 +123,12 @@ fn draw_menu_edit(ctx: &mut Context, state: &mut State) {
         tb.select_all();
         ctx.needs_rerender();
     }
+    // Fork: spellcheck. Only sets a flag, because `tb` is still borrowed here.
+    if edit::spellcheck::is_enabled()
+        && ctx.menubar_menu_button(loc(LocId::EditSpellingSuggestions), 'S', kbmod::CTRL | vk::T)
+    {
+        state.spell.request = true;
+    }
     ctx.menubar_menu_end();
 }
 
@@ -138,8 +149,17 @@ fn draw_menu_view(ctx: &mut Context, state: &mut State) {
         }
         if ctx.menubar_menu_checkbox(loc(LocId::ViewWordWrap), 'W', kbmod::ALT | vk::Z, word_wrap) {
             tb.set_word_wrap(!word_wrap);
+            crate::view_state::set_word_wrap(!word_wrap); // Fork: remember View choices
             ctx.needs_rerender();
         }
+    }
+
+    // Fork: spellcheck
+    let spellcheck = edit::spellcheck::is_enabled();
+    if ctx.menubar_menu_checkbox(loc(LocId::ViewSpellCheck), 'C', vk::NULL, spellcheck) {
+        edit::spellcheck::set_enabled(!spellcheck);
+        crate::view_state::set_spell_check(!spellcheck);
+        ctx.needs_rerender();
     }
 
     ctx.menubar_menu_end();
